@@ -3,69 +3,95 @@ import matplotlib.pyplot as plt
 from drafter import *
 from bakery import assert_equal
 
+# Concept2 color styling and two-column table layout
+add_website_css(
+    "body",
+    "background-color: #ECF1F5; color: #003057; font-family: Arial, sans-serif; "
+    "max-width: 820px; margin: 20px auto; padding: 16px;",
+)
+add_website_css(
+    "h1",
+    "background-color: #003057; color: #FFFFFF; padding: 12px 16px; "
+    "border-bottom: 4px solid #78BE20; border-radius: 4px;",
+)
+add_website_css(
+    "table",
+    "width: 100%; border-collapse: collapse; background-color: #FFFFFF; margin: 12px 0;",
+)
+add_website_css(
+    "td",
+    "padding: 8px 12px; border-bottom: 1px solid #D9E2EC;",
+)
+add_website_css(
+    "td:first-child",
+    "width: 38%; background-color: #F8FAFC;",
+)
+add_website_css(
+    "td:nth-child(2)",
+    "width: 62%; font-size: 13px; color: #486581;",
+)
+add_website_css(
+    "input, select",
+    "width: 90%; padding: 6px; border: 1px solid #009CDE; border-radius: 4px; color: #003057;",
+)
+add_website_css(
+    "input[type=checkbox]",
+    "width: auto;",
+)
+add_website_css(
+    "button, input[type=submit]",
+    "background-color: #003057; color: #FFFFFF; border: 2px solid #009CDE; "
+    "padding: 8px 14px; margin: 6px 6px 4px 0; border-radius: 4px; cursor: pointer;",
+)
 
-# ==========================================
-# 1. DATACLASSES
-# ==========================================
 
 @dataclass
-class PredictionRecord:
+class Prediction:
     workout_label: str
     target_distance: int
     predicted_split: str
     total_time: str
     watts: float
+    rate_note: str
     hr_note: str
     is_goal_met: bool
 
 
 @dataclass
 class State:
-    piece_unit: str       # "Meters" or "Minutes"
-    reps: int             # 1 for single piece, 2+ for intervals
-    rep_amount: float     # Distance in meters OR duration in minutes
-    rest_input: str       # Stores user's raw rest text (e.g., "1:30", "2", "90s", or "0")
+    piece_unit: str
+    reps: int
+    rep_amount: float
+    rest_input: str
+    rate_cap: int
     split_minutes: int
     split_seconds: float
     target_distance: int
-    heart_rate: int       # 0 if left blank
+    heart_rate: int
     weight_lbs: float
-    saved_predictions: list[PredictionRecord]
+    saved_predictions: list[Prediction]
 
 
-# ==========================================
-# 2. SIMPLE MATH & SMART REST PARSER
-# ==========================================
-
-def to_float(text: str, fallback: float) -> float:
-    """Safely converts text to a float, returning fallback if invalid."""
-    cleaned = text.strip()
-    if cleaned and cleaned.replace(".", "", 1).isdigit():
-        return float(cleaned)
-    return fallback
-
-
-def to_int(text: str, fallback: int) -> int:
-    """Safely converts text to an integer, returning fallback if invalid."""
+def to_int(text: str, default: int) -> int:
     cleaned = text.strip()
     if cleaned.isdigit():
         return int(cleaned)
-    return fallback
+    return default
 
 
-def parse_rest_minutes(text: str) -> float:
-    """
-    Accepts ANY natural rest format and converts it into minutes:
-    - "1:30" -> 1.5 minutes (MM:SS clock format)
-    - "90s"  -> 1.5 minutes (seconds ending in 's')
-    - "2" or "1.5" -> 2.0 or 1.5 minutes (plain minutes)
-    - "" or "0" -> 0.0 minutes
-    """
+def to_float(text: str, default: float) -> float:
+    cleaned = text.strip()
+    if cleaned != "" and cleaned.replace(".", "", 1).isdigit():
+        return float(cleaned)
+    return default
+
+
+def parse_rest(text: str) -> float:
+    # handles formats like "1:30", "90s", or "2" and returns minutes
     cleaned = text.strip().lower()
-    if not cleaned:
+    if cleaned == "":
         return 0.0
 
-    # Case 1: Clock format like "1:30" or "0:45"
     if ":" in cleaned:
         parts = cleaned.split(":")
         if len(parts) == 2:
@@ -74,17 +100,14 @@ def parse_rest_minutes(text: str) -> float:
             return mins + (secs / 60.0)
         return 0.0
 
-    # Case 2: Seconds shorthand like "90s" or "45s"
     if cleaned.endswith("s"):
         secs = to_float(cleaned[:-1], 0.0)
         return secs / 60.0
 
-    # Case 3: Plain or decimal minutes like "2" or "1.5"
     return to_float(cleaned, 0.0)
 
 
-def format_rest_label(rest_mins: float) -> str:
-    """Formats rest minutes cleanly as M:SS (e.g., 1.5 -> '1:30', 2.0 -> '2:00')."""
+def format_rest(rest_mins: float) -> str:
     total_sec = int(round(rest_mins * 60))
     mins = total_sec // 60
     secs = total_sec % 60
@@ -93,79 +116,8 @@ def format_rest_label(rest_mins: float) -> str:
     return f"{mins}:{secs}"
 
 
-def calculate_watts(split_sec: float) -> float:
-    """Concept2 formula: Watts = 2.80 / (split / 500)^3."""
-    if split_sec <= 0:
-        return 0.0
-    pace = split_sec / 500.0
-    return round(2.80 / (pace ** 3), 1)
-
-
-def get_rep_meters(unit: str, amount: float, split_sec: float) -> float:
-    """Returns meters rowed in one rep (converts minutes to meters if timed)."""
-    if unit == "Minutes" and split_sec > 0:
-        duration_sec = amount * 60.0
-        return (duration_sec / split_sec) * 500.0
-    return amount
-
-
-def predict_split(
-    split_sec: float,
-    unit: str,
-    reps: int,
-    rep_amount: float,
-    rest_mins: float,
-    target_dist: int,
-    bpm: int,
-) -> float:
-    """Predicts target 500m split from any distance or time-based workout."""
-    rep_meters = get_rep_meters(unit, rep_amount, split_sec)
-    total_meters = reps * rep_meters
-    if total_meters <= 0 or target_dist <= 0:
-        return split_sec
-
-    # 1. Interval Rest Adjustment
-    rest_penalty = 0.0
-    if reps > 1 and rest_mins > 0:
-        rest_penalty = min(8.0, (reps - 1) * 0.30 * rest_mins)
-
-    equiv_continuous_split = split_sec + rest_penalty
-
-    # 2. Riegel's Distance Scaling
-    predicted = equiv_continuous_split * ((target_dist / total_meters) ** 0.06)
-
-    # 3. Optional Submax Heart Rate Boost
-    if 0 < bpm < 160 and predicted > 5.0:
-        predicted = predicted - 0.5
-
-    return predicted
-
-
-def make_workout_label(unit: str, reps: int, amount: float, rest_mins: float) -> str:
-    """Creates a clean label like '2000m', '8x500m (1:30 r)', or '3x10min (2:00 r)'."""
-    amt_str = str(int(amount)) if amount == int(amount) else str(amount)
-    suffix = "min" if unit == "Minutes" else "m"
-
-    if reps <= 1 or rest_mins <= 0:
-        return f"{amt_str}{suffix}" if reps <= 1 else f"{reps}x{amt_str}{suffix}"
-    return f"{reps}x{amt_str}{suffix} ({format_rest_label(rest_mins)} r)"
-
-
-def format_hr(bpm: int, watts: float) -> str:
-    """Returns a short heart rate summary string."""
-    if bpm <= 0:
-        return "None"
-    wpb = round(watts / bpm, 2)
-    if bpm < 160:
-        return f"{bpm} BPM (Submax | {wpb} W/BPM)"
-    elif bpm < 180:
-        return f"{bpm} BPM (Threshold | {wpb} W/BPM)"
-    return f"{bpm} BPM (Max Effort | {wpb} W/BPM)"
-
-
-def format_time(total_seconds: float) -> str:
-    """Formats seconds into PM5 monitor format (M:SS.d)."""
-    rounded = round(total_seconds, 1)
+def format_time(total_sec: float) -> str:
+    rounded = round(total_sec, 1)
     mins = int(rounded // 60)
     secs = round(rounded % 60, 1)
     if secs < 10:
@@ -173,37 +125,180 @@ def format_time(total_seconds: float) -> str:
     return f"{mins}:{secs}"
 
 
-# ==========================================
-# 3. DRAFTER ROUTES (8 ROUTES / 6 PAGES)
-# ==========================================
+def calc_watts(split_sec: float) -> float:
+    # Concept2 formula: W = 2.80 / pace^3
+    if split_sec <= 0:
+        return 0.0
+    pace = split_sec / 500.0
+    return round(2.80 / (pace ** 3), 1)
+
+
+def get_rep_meters(unit: str, amount: float, split_sec: float) -> float:
+    if unit == "Minutes" and split_sec > 0:
+        return ((amount * 60.0) / split_sec) * 500.0
+    return amount
+
+
+def get_open_rate(total_meters: float) -> float:
+    if total_meters <= 0:
+        return 32.0
+    est_rate = 32.0 * ((2000.0 / total_meters) ** 0.11)
+    if est_rate < 24.0:
+        est_rate = 24.0
+    elif est_rate > 38.0:
+        est_rate = 38.0
+    return round(est_rate, 1)
+
+
+def predict_split(
+    split_sec: float,
+    unit: str,
+    reps: int,
+    amount: float,
+    rest_mins: float,
+    rate_cap: int,
+    target_dist: int,
+    hr: int,
+) -> float:
+    rep_meters = get_rep_meters(unit, amount, split_sec)
+    total_meters = reps * rep_meters
+    if total_meters <= 0 or target_dist <= 0:
+        return split_sec
+
+    # add time back if the workout had rest between intervals
+    rest_penalty = 0.0
+    if reps > 1 and rest_mins > 0:
+        rest_penalty = (reps - 1) * 0.30 * rest_mins
+        if rest_penalty > 8.0:
+            rest_penalty = 8.0
+
+    adjusted_split = split_sec + rest_penalty
+
+    # convert rate-capped split to open-rate equivalent
+    open_rate = get_open_rate(total_meters)
+    if rate_cap > 0 and rate_cap < open_rate:
+        capped_spm = float(rate_cap)
+        if capped_spm < 16.0:
+            capped_spm = 16.0
+        adjusted_split = adjusted_split * ((capped_spm / open_rate) ** 0.10)
+
+    # Riegel distance scaling
+    predicted = adjusted_split * ((target_dist / total_meters) ** 0.06)
+
+    # slight adjustment if heart rate was steady state
+    if hr > 0 and hr < 160 and predicted > 5.0:
+        predicted = predicted - 0.5
+
+    return predicted
+
+
+def get_test_distances(target_dist: int) -> list[int]:
+    distances = [500, 1000, 2000, 5000, 6000, 10000]
+    if target_dist > 0 and target_dist not in distances:
+        distances.append(target_dist)
+        distances.sort()
+    return distances
+
+
+def make_label(unit: str, reps: int, amount: float, rest_mins: float, rate_cap: int) -> str:
+    if amount == int(amount):
+        amt_str = str(int(amount))
+    else:
+        amt_str = str(amount)
+
+    if unit == "Minutes":
+        suffix = "min"
+    else:
+        suffix = "m"
+
+    if reps <= 1:
+        label = f"{amt_str}{suffix}"
+    else:
+        label = f"{reps}x{amt_str}{suffix}"
+
+    if rate_cap > 0:
+        label = f"{label} @{rate_cap}spm"
+    if reps > 1 and rest_mins > 0:
+        label = f"{label} ({format_rest(rest_mins)} r)"
+
+    return label
+
+
+def get_rate_note(rate_cap: int, open_rate: float, watts: float) -> str:
+    if rate_cap <= 0:
+        return f"Open rate (~{open_rate} spm)"
+    wps = round((watts * 60.0) / rate_cap, 1)
+    return f"Capped at {rate_cap} spm ({wps} J/stroke)"
+
+
+def get_hr_note(hr: int) -> str:
+    if hr <= 0:
+        return "Not tracked"
+    if hr < 160:
+        return f"{hr} bpm (Steady state)"
+    elif hr < 180:
+        return f"{hr} bpm (Threshold)"
+    else:
+        return f"{hr} bpm (Max effort)"
+
 
 @route
 def index(state: State) -> Page:
-    """Page 1: Streamlined input form with effortless rest entry."""
-    hr_text = str(state.heart_rate) if state.heart_rate > 0 else ""
+    rate_default = ""
+    if state.rate_cap > 0:
+        rate_default = str(state.rate_cap)
+
+    hr_default = ""
+    if state.heart_rate > 0:
+        hr_default = str(state.heart_rate)
+
+    rows = [
+        [
+            SelectBox("unit", ["Meters", "Minutes"], state.piece_unit),
+            "Choose Meters for distance pieces or Minutes for timed pieces",
+        ],
+        [
+            TextBox("reps_str", str(state.reps)),
+            "Number of intervals (use 1 for a single piece)",
+        ],
+        [
+            TextBox("amount_str", str(state.rep_amount)),
+            "Meters or minutes per interval (ex: 500, 2000, 30)",
+        ],
+        [
+            TextBox("rest_str", state.rest_input),
+            "Rest time between reps (ex: 1:30, 2, 90s, or leave blank)",
+        ],
+        [
+            TextBox("rate_cap_str", rate_default),
+            "Stroke rate cap in spm (leave blank if open rate)",
+        ],
+        [
+            TextBox("mins_str", str(state.split_minutes)),
+            "Average 500m split minutes",
+        ],
+        [
+            TextBox("secs_str", str(state.split_seconds)),
+            "Average 500m split seconds",
+        ],
+        [
+            TextBox("target_str", str(state.target_distance)),
+            "Target test distance in meters (ex: 2000 or 6000)",
+        ],
+        [
+            TextBox("hr_str", hr_default),
+            "Average heart rate in bpm (optional)",
+        ],
+    ]
 
     return Page(
         state,
         [
             Header("Concept2 Erg Score Predictor"),
-            "1. Workout Type (Distance in Meters OR Duration in Minutes):",
-            SelectBox("unit", ["Meters", "Minutes"], state.piece_unit),
-            "2. Number of Intervals (enter 1 for a single piece):",
-            TextBox("reps_str", str(state.reps)),
-            "3. Distance (m) or Time (min) per Interval (e.g., 500, 2000, or 20):",
-            TextBox("amount_str", str(state.rep_amount)),
-            "4. Rest Time — type 1:30, 2 (mins), 90s, or leave blank for none:",
-            TextBox("rest_str", state.rest_input),
-            "5. Average 500m Split — Minutes & Seconds:",
-            TextBox("mins_str", str(state.split_minutes)),
-            TextBox("secs_str", str(state.split_seconds)),
-            "6. Target Distance to Predict in Meters (e.g., 2000 or 6000):",
-            TextBox("target_str", str(state.target_distance)),
-            "7. Average Heart Rate in BPM (Optional — leave blank if none):",
-            TextBox("hr_str", hr_text),
+            Table(rows),
             Button("Calculate Prediction", "calculate_score"),
-            Button("View Score Graph", "view_graph"),
-            Button("View Saved History", "view_history"),
+            Button("Graph Test Pieces", "view_graph"),
+            Button("Saved History", "view_history"),
         ],
     )
 
@@ -215,67 +310,96 @@ def calculate_score(
     reps_str: str,
     amount_str: str,
     rest_str: str,
+    rate_cap_str: str,
     mins_str: str,
     secs_str: str,
     target_str: str,
     hr_str: str,
 ) -> Page:
-    """Page 2: Updates state, computes prediction, and saves to history."""
     state.piece_unit = unit
-    state.reps = max(1, to_int(reps_str, state.reps))
-    state.rep_amount = max(1.0, to_float(amount_str, state.rep_amount))
-    state.rest_input = "" if state.reps == 1 else rest_str.strip()
+
+    reps_val = to_int(reps_str, state.reps)
+    if reps_val < 1:
+        reps_val = 1
+    state.reps = reps_val
+
+    amt_val = to_float(amount_str, state.rep_amount)
+    if amt_val < 1.0:
+        amt_val = 1.0
+    state.rep_amount = amt_val
+
+    if state.reps == 1:
+        state.rest_input = ""
+    else:
+        state.rest_input = rest_str.strip()
+
+    state.rate_cap = to_int(rate_cap_str, 0)
     state.split_minutes = to_int(mins_str, state.split_minutes)
     state.split_seconds = to_float(secs_str, state.split_seconds)
-    state.target_distance = max(100, to_int(target_str, state.target_distance))
+
+    target_val = to_int(target_str, state.target_distance)
+    if target_val < 100:
+        target_val = 100
+    state.target_distance = target_val
+
     state.heart_rate = to_int(hr_str, 0)
 
-    rest_mins = parse_rest_minutes(state.rest_input)
-    known_split_sec = (state.split_minutes * 60) + state.split_seconds
-    pred_split_sec = predict_split(
-        known_split_sec,
+    rest_mins = parse_rest(state.rest_input)
+    known_split = (state.split_minutes * 60) + state.split_seconds
+    total_meters = state.reps * get_rep_meters(state.piece_unit, state.rep_amount, known_split)
+    open_rate = get_open_rate(total_meters)
+
+    pred_split = predict_split(
+        known_split,
         state.piece_unit,
         state.reps,
         state.rep_amount,
         rest_mins,
+        state.rate_cap,
         state.target_distance,
         state.heart_rate,
     )
-    total_sec = pred_split_sec * (state.target_distance / 500.0)
+    total_sec = pred_split * (state.target_distance / 500.0)
 
-    split_text = format_time(pred_split_sec)
-    total_text = format_time(total_sec)
-    pred_watts = calculate_watts(pred_split_sec)
-    known_watts = calculate_watts(known_split_sec)
-    hr_note = format_hr(state.heart_rate, known_watts)
-    label = make_workout_label(
-        state.piece_unit, state.reps, state.rep_amount, rest_mins
-    )
+    split_str = format_time(pred_split)
+    total_str = format_time(total_sec)
+    pred_watts = calc_watts(pred_split)
+    known_watts = calc_watts(known_split)
+
+    rate_str = get_rate_note(state.rate_cap, open_rate, known_watts)
+    hr_str_out = get_hr_note(state.heart_rate)
+    label = make_label(state.piece_unit, state.reps, state.rep_amount, rest_mins, state.rate_cap)
 
     state.saved_predictions.append(
-        PredictionRecord(
+        Prediction(
             workout_label=label,
             target_distance=state.target_distance,
-            predicted_split=split_text,
-            total_time=total_text,
+            predicted_split=split_str,
+            total_time=total_str,
             watts=pred_watts,
-            hr_note=hr_note,
+            rate_note=rate_str,
+            hr_note=hr_str_out,
             is_goal_met=False,
         )
     )
+
+    result_rows = [
+        [f"{state.target_distance}m", "Target distance"],
+        [f"{split_str} /500m", "Predicted open-rate 500m split"],
+        [total_str, "Predicted finish time"],
+        [f"{pred_watts} W", "Target watts"],
+        [rate_str, "Stroke rate info from workout"],
+        [hr_str_out, f"Heart rate zone ({label})"],
+    ]
 
     return Page(
         state,
         [
             Header("Prediction Results"),
-            f"Workout Evaluated: {label} -> Target: {state.target_distance}m",
-            f"Predicted Split: {split_text} /500m",
-            f"Predicted Finish Time: {total_text}",
-            f"Target Power: {pred_watts} Watts",
-            f"Heart Rate Info: {hr_note}",
-            Button("Weight-Adjust Score", "weight_adjust_page"),
-            Button("View Score Graph", "view_graph"),
-            Button("View Saved History", "view_history"),
+            Table(result_rows),
+            Button("Graph Test Pieces", "view_graph"),
+            Button("Weight Adjust", "weight_adjust_page"),
+            Button("Saved History", "view_history"),
             Button("Back to Home", "index"),
         ],
     )
@@ -283,64 +407,94 @@ def calculate_score(
 
 @route
 def view_graph(state: State) -> Page:
-    """Page 3: Plots a Matplotlib bar chart of all evaluated scores."""
-    if not state.saved_predictions:
-        return Page(
-            state,
-            [
-                Header("Evaluated Scores Graph"),
-                "No predictions yet! Calculate a workout first.",
-                Button("Back to Home", "index"),
-            ],
+    rest_mins = parse_rest(state.rest_input)
+    known_split = (state.split_minutes * 60) + state.split_seconds
+    label = make_label(state.piece_unit, state.reps, state.rep_amount, rest_mins, state.rate_cap)
+    known_split_str = format_time(known_split)
+
+    distances = get_test_distances(state.target_distance)
+    x_labels = []
+    watts_list = []
+    top_notes = []
+    colors = []
+
+    for d in distances:
+        p_split = predict_split(
+            known_split,
+            state.piece_unit,
+            state.reps,
+            state.rep_amount,
+            rest_mins,
+            state.rate_cap,
+            d,
+            state.heart_rate,
         )
+        p_watts = calc_watts(p_split)
+        p_split_str = format_time(p_split)
+        p_total_str = format_time(p_split * (d / 500.0))
 
-    labels: list[str] = []
-    watts_list: list[float] = []
-    colors: list[str] = []
+        x_labels.append(f"{d}m\n({p_total_str})")
+        watts_list.append(p_watts)
+        top_notes.append(f"{p_split_str}\n{p_watts}W")
 
-    i = 0
-    for rec in state.saved_predictions:
-        labels.append(f"#{i}: {rec.target_distance}m ({rec.predicted_split})\n[{rec.workout_label}]")
-        watts_list.append(rec.watts)
-        colors.append("#2ca02c" if rec.is_goal_met else "#1f77b4")
-        i += 1
+        if d == state.target_distance:
+            colors.append("#78BE20")
+        else:
+            colors.append("#009CDE")
 
     plt.clf()
     plt.figure(figsize=(8, 4.5))
-    bars = plt.bar(labels, watts_list, color=colors)
-    plt.ylabel("Predicted Power (Watts)")
-    plt.title("Evaluated Erg Predictions (Blue = Active, Green = Goal Met)")
+    bars = plt.bar(x_labels, watts_list, color=colors, edgecolor="#003057")
+    plt.ylabel("Predicted Watts")
+    plt.xlabel("Test Piece Distance (Total Time)")
+    plt.title(f"Predicted Test Curve for {label} @ {known_split_str}/500m")
 
+    i = 0
     for bar in bars:
-        w = bar.get_height()
-        plt.text(bar.get_x() + bar.get_width() / 2.0, w + 3, f"{w}W", ha="center")
+        h = bar.get_height()
+        plt.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            h + (max(watts_list) * 0.02),
+            top_notes[i],
+            ha="center",
+            fontsize=8,
+        )
+        i += 1
 
-    plt.ylim(0, max(watts_list) * 1.18)
+    plt.ylim(0, max(watts_list) * 1.22)
     plt.tight_layout()
 
     return Page(
         state,
         [
-            Header("Evaluated Scores Graph"),
+            Header("Test Piece Predictions Graph"),
+            f"Predictions across standard erg test distances based on {label} @ {known_split_str}/500m.",
             MatPlotLibPlot(),
-            Button("View Saved History", "view_history"),
             Button("Back to Home", "index"),
+            Button("Weight Adjust", "weight_adjust_page"),
         ],
     )
 
 
 @route
 def weight_adjust_page(state: State) -> Page:
-    """Page 4: Input form for body weight and dynamic slides."""
+    rows = [
+        [
+            TextBox("weight_str", str(state.weight_lbs)),
+            "Body weight in lbs for Concept2 weight adjustment",
+        ],
+        [
+            CheckBox("use_slides", False),
+            "Check if piece was done on slides / dynamic erg",
+        ],
+    ]
+
     return Page(
         state,
         [
-            Header("Weight & Slide Adjustment"),
-            "Body Weight (lbs):",
-            TextBox("weight_str", str(state.weight_lbs)),
-            "Rowed on Dynamic / Slides?",
-            CheckBox("use_slides", False),
-            Button("Calculate Adjusted Score", "calculate_weight_adjust"),
+            Header("Weight Adjustment"),
+            Table(rows),
+            Button("Calculate Weight Adjusted", "calculate_weight_adjust"),
             Button("Back to Home", "index"),
         ],
     )
@@ -348,37 +502,44 @@ def weight_adjust_page(state: State) -> Page:
 
 @route
 def calculate_weight_adjust(state: State, weight_str: str, use_slides: bool) -> Page:
-    """Page 5: Calculates Concept2 weight-adjusted split and W/kg."""
-    state.weight_lbs = max(50.0, to_float(weight_str, state.weight_lbs))
+    w_val = to_float(weight_str, state.weight_lbs)
+    if w_val < 50.0:
+        w_val = 50.0
+    state.weight_lbs = w_val
 
-    rest_mins = parse_rest_minutes(state.rest_input)
-    known_split_sec = (state.split_minutes * 60) + state.split_seconds
+    rest_mins = parse_rest(state.rest_input)
+    known_split = (state.split_minutes * 60) + state.split_seconds
     raw_split = predict_split(
-        known_split_sec,
+        known_split,
         state.piece_unit,
         state.reps,
         state.rep_amount,
         rest_mins,
+        state.rate_cap,
         state.target_distance,
         state.heart_rate,
     )
 
     if use_slides and raw_split > 2.0:
-        raw_split -= 1.5
+        raw_split = raw_split - 1.5
 
     wf = (state.weight_lbs / 270.0) ** 0.222
     adj_split = raw_split * wf
     adj_total = adj_split * (state.target_distance / 500.0)
-    wpk = round(calculate_watts(raw_split) / (state.weight_lbs / 2.20462), 2)
+    watts_per_kg = round(calc_watts(raw_split) / (state.weight_lbs / 2.20462), 2)
+
+    rows = [
+        [f"{round(wf, 3)}", f"Weight factor at {state.weight_lbs} lbs"],
+        [f"{format_time(adj_split)} /500m", "Weight-adjusted 500m split"],
+        [format_time(adj_total), f"Weight-adjusted {state.target_distance}m time"],
+        [f"{watts_per_kg} W/kg", "Watts per kilogram"],
+    ]
 
     return Page(
         state,
         [
             Header("Weight-Adjusted Score"),
-            f"Weight Factor (Wf): {round(wf, 3)} (at {state.weight_lbs} lbs)",
-            f"Weight-Adjusted Split: {format_time(adj_split)} /500m",
-            f"Weight-Adjusted Total: {format_time(adj_total)}",
-            f"Power-to-Weight: {wpk} W/kg",
+            Table(rows),
             Button("Back to Home", "index"),
         ],
     )
@@ -386,37 +547,45 @@ def calculate_weight_adjust(state: State, weight_str: str, use_slides: bool) -> 
 
 @route
 def view_history(state: State) -> Page:
-    """Page 6: Loops through saved PredictionRecord list and lets user mark goals met."""
     if not state.saved_predictions:
         return Page(
             state,
             [
-                Header("Saved Predictions Log"),
-                "No predictions saved yet!",
+                Header("Saved Predictions"),
+                "No predictions saved yet.",
                 Button("Back to Home", "index"),
             ],
         )
 
-    items: list[str] = []
+    items = []
     i = 0
     for rec in state.saved_predictions:
-        status = "Goal Met!" if rec.is_goal_met else "In Progress"
+        if rec.is_goal_met:
+            status = "Goal Met"
+        else:
+            status = "In Progress"
+
         items.append(
             f"#{i}: {rec.workout_label} -> {rec.target_distance}m | "
             f"{rec.predicted_split}/500m ({rec.total_time}) | "
-            f"{rec.watts}W | HR: {rec.hr_note} | {status}"
+            f"{rec.watts}W | {rec.rate_note} | {status}"
         )
         i += 1
+
+    goal_rows = [
+        [
+            TextBox("goal_idx", "0"),
+            "Enter prediction # above to mark that goal as completed",
+        ]
+    ]
 
     return Page(
         state,
         [
-            Header("Saved Predictions Log"),
+            Header("Saved Predictions"),
             BulletedList(items),
-            "Prediction # to mark as Goal Met:",
-            TextBox("goal_idx", "0"),
+            Table(goal_rows),
             Button("Mark Goal Met", "mark_goal_met"),
-            Button("View Score Graph", "view_graph"),
             Button("Clear History", "clear_history"),
             Button("Back to Home", "index"),
         ],
@@ -425,7 +594,6 @@ def view_history(state: State) -> Page:
 
 @route
 def mark_goal_met(state: State, goal_idx: str) -> Page:
-    """Route 7: Marks a chosen PredictionRecord as achieved."""
     idx = to_int(goal_idx, -1)
     if 0 <= idx < len(state.saved_predictions):
         state.saved_predictions[idx].is_goal_met = True
@@ -434,79 +602,77 @@ def mark_goal_met(state: State, goal_idx: str) -> Page:
 
 @route
 def clear_history(state: State) -> Page:
-    """Route 8: Clears all saved predictions."""
     state.saved_predictions = []
     return view_history(state)
 
 
-# ==========================================
-# 4. UNIT TESTS (RUN BEFORE start_server)
-# ==========================================
+# Unit tests
+assert_equal(parse_rest("1:30"), 1.5)
+assert_equal(parse_rest("90s"), 1.5)
+assert_equal(parse_rest("2"), 2.0)
+assert_equal(calc_watts(100.0), 350.0)
+assert_equal(make_label("Minutes", 1, 30.0, 0.0, 20), "30min @20spm")
+assert_equal(
+    format_time(predict_split(105.0, "Meters", 1, 2000.0, 0.0, 20, 2000, 0)),
+    "1:40.2",
+)
 
-# Smart Rest Parser Tests: all 4 ways of entering 1 minute 30 seconds (or 0) work identically
-assert_equal(parse_rest_minutes("1:30"), 1.5)
-assert_equal(parse_rest_minutes("1.5"), 1.5)
-assert_equal(parse_rest_minutes("90s"), 1.5)
-assert_equal(parse_rest_minutes("2"), 2.0)
-assert_equal(parse_rest_minutes(""), 0.0)
-
-assert_equal(make_workout_label("Meters", 8, 500.0, 1.5), "8x500m (1:30 r)")
-assert_equal(make_workout_label("Minutes", 3, 10.0, 2.0), "3x10min (2:00 r)")
-
-# Route test: Entering rest directly in PM5 clock style ("2:00")
 assert_equal(
     calculate_score(
-        State("Meters", 1, 2000.0, "", 1, 40.0, 2000, 0, 137.0, []),
-        "Minutes",
-        "3",
-        "10",
+        State("Meters", 1, 2000.0, "", 0, 1, 40.0, 2000, 0, 137.0, []),
+        "Meters",
+        "6",
+        "500",
         "2:00",
+        "",
         "1",
-        "45.0",
-        "2000",
+        "37.0",
+        "3000",
         "",
     ),
     Page(
         State(
-            "Minutes",
-            3,
-            10.0,
+            "Meters",
+            6,
+            500.0,
             "2:00",
+            0,
             1,
-            45.0,
-            2000,
+            37.0,
+            3000,
             0,
             137.0,
             [
-                PredictionRecord(
-                    "3x10min (2:00 r)",
-                    2000,
-                    "1:37.9",
-                    "6:31.5",
-                    373.2,
-                    "None",
+                Prediction(
+                    "6x500m (2:00 r)",
+                    3000,
+                    "1:40.0",
+                    "10:00.0",
+                    350.0,
+                    "Open rate (~30.6 spm)",
+                    "Not tracked",
                     False,
                 )
             ],
         ),
         [
             Header("Prediction Results"),
-            "Workout Evaluated: 3x10min (2:00 r) -> Target: 2000m",
-            "Predicted Split: 1:37.9 /500m",
-            "Predicted Finish Time: 6:31.5",
-            "Target Power: 373.2 Watts",
-            "Heart Rate Info: None",
-            Button("Weight-Adjust Score", "weight_adjust_page"),
-            Button("View Score Graph", "view_graph"),
-            Button("View Saved History", "view_history"),
+            Table(
+                [
+                    ["3000m", "Target distance"],
+                    ["1:40.0 /500m", "Predicted open-rate 500m split"],
+                    ["10:00.0", "Predicted finish time"],
+                    ["350.0 W", "Target watts"],
+                    ["Open rate (~30.6 spm)", "Stroke rate info from workout"],
+                    ["Not tracked", "Heart rate zone (6x500m (2:00 r))"],
+                ]
+            ),
+            Button("Graph Test Pieces", "view_graph"),
+            Button("Weight Adjust", "weight_adjust_page"),
+            Button("Saved History", "view_history"),
             Button("Back to Home", "index"),
         ],
     ),
 )
 
-
-# ==========================================
-# 5. START SERVER
-# ==========================================
-
-start_server(State("Meters", 1, 2000.0, "", 1, 40.0, 2000, 0, 137.0, []))
+start_server(State("Meters", 1, 2000.0, "", 0, 1, 40.0, 2000, 0, 137.0, []))
